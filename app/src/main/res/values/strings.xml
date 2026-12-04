@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">HomeLedger</string>
+    <string name="app_subtitle">Mortgage &amp; Household Budget Planner</string>
+    <string name="offline_badge">Offline-First + Live Lookup</string>
+    <string name="reset_inputs">Reset</string>
+    <string name="bottom_bar_piti_label">Active PITI + MI</string>
+    <string name="bottom_bar_leftover_label">Left Over / Mo</string>
+    <string name="disclaimer_footer">Estimates for personal planning only. Verify exact rates, taxes, and underwriting guidelines with a licensed lender.</string>
+</resources>
