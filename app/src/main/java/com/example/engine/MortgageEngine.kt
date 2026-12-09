@@ -105,9 +105,11 @@ object MortgageEngine {
         val qualifyingUsdaConvVa = taxableWages + (nonTaxableSs * 1.25)
         val qualifyingFhaDpa = taxableWages + (nonTaxableSs * 1.15)
 
-        // USDA Adjusted Household Income: actual (non-grossed-up) minus $480/yr ($40/mo) per dependent < 18
+        // USDA Adjusted Household Income: actual (non-grossed-up) minus $480/yr ($40/mo)
+        // per dependent < 18, and minus a flat $400/yr for an elderly (62+) household.
         val dependentDeductionAnnual = inputs.dependentsUnder18.coerceAtLeast(0) * 480.0
-        val usdaAdjustedAnnual = (combinedActualAnnual - dependentDeductionAnnual).coerceAtLeast(0.0)
+        val elderlyDeductionAnnual = if (inputs.usdaDirectElderlyHousehold) 400.0 else 0.0
+        val usdaAdjustedAnnual = (combinedActualAnnual - dependentDeductionAnnual - elderlyDeductionAnnual).coerceAtLeast(0.0)
         val usdaAdjustedMonthly = usdaAdjustedAnnual / 12.0
 
         // Tax withholding applies ONLY to taxable wages (0% on Social Security)
@@ -278,6 +280,12 @@ object MortgageEngine {
             0
         }
 
+        // Lender-style effective score (lower of the two borrowers) drives
+        // PMI pricing and the score-based eligibility rules below.
+        val effectiveScore = effectiveCreditScore(inputs)
+        var mortgageInsuranceRatePctUsed = 0.0
+        var upfrontFeeRatePctUsed = 0.0
+
         var upfrontFee = 0.0
         var financedLoan = baseLoan
         var monthlyMi = 0.0
@@ -295,24 +303,35 @@ object MortgageEngine {
             }
             LoanProgramType.USDA_GUARANTEED -> {
                 upfrontFee = baseLoan * 0.01
+                upfrontFeeRatePctUsed = 1.0
                 financedLoan = baseLoan + upfrontFee
+                mortgageInsuranceRatePctUsed = 0.35
                 monthlyMi = (financedLoan * 0.0035) / 12.0
             }
             LoanProgramType.FHA_30_FIXED, LoanProgramType.FHA_5_1_ARM -> {
                 upfrontFee = baseLoan * 0.0175
+                upfrontFeeRatePctUsed = 1.75
                 financedLoan = baseLoan + upfrontFee
                 val annualMipRate = if (downPct >= 5.0) 0.0050 else 0.0055
+                mortgageInsuranceRatePctUsed = annualMipRate * 100.0
                 monthlyMi = (baseLoan * annualMipRate) / 12.0
             }
             LoanProgramType.CONV_30_FIXED, LoanProgramType.CONV_15_FIXED -> {
                 upfrontFee = 0.0
                 financedLoan = baseLoan
-                val pmiRatePct = Formatters.parseDouble(inputs.convPmiRatePct).coerceIn(0.0, 5.0)
+                // PMI is auto-priced by LTV x effective FICO, not a flat rate.
+                // (The legacy convPmiRatePct input is no longer used.)
+                val pmiRatePct = pmiAnnualRatePctFor(effectiveScore, 100.0 - downPct) ?: 0.0
+                mortgageInsuranceRatePctUsed = if (downPct >= 20.0) 0.0 else pmiRatePct
                 monthlyMi = if (downPct >= 20.0) 0.0 else (baseLoan * (pmiRatePct / 100.0)) / 12.0
             }
             LoanProgramType.VA_VLB -> {
+                // Funding fee from the VA table (down payment + first vs
+                // subsequent use). The legacy vaFundingFeePct input is no
+                // longer used.
                 val feePct = if (inputs.vaFundingFeeExempt) 0.0
-                else Formatters.parseDouble(inputs.vaFundingFeePct).coerceIn(0.0, 5.0)
+                else vaFundingFeePctFor(downPct, inputs.vaSubsequentUse)
+                upfrontFeeRatePctUsed = feePct
                 upfrontFee = baseLoan * (feePct / 100.0)
                 financedLoan = baseLoan + upfrontFee
                 monthlyMi = 0.0
@@ -324,10 +343,12 @@ object MortgageEngine {
                 dpaToDown = minOf(dpaAmount, neededForMinDown)
                 dpaToClosing = (dpaAmount - dpaToDown).coerceAtLeast(0.0)
                 val combinedDown = homeClosing.cashDownPayment + dpaToDown
-                effectiveDownPct = if (homePrice > 0.0) (combinedDown / homePrice) * 100.0 else 0.0
+                effectiveDownPct = creditedDownPct(program, inputs, homeClosing)
                 financedLoan = (homePrice - combinedDown).coerceAtLeast(0.0)
                 adjustedCashToClose = homeClosing.cashDownPayment + (homeClosing.netClosingCosts - dpaToClosing).coerceAtLeast(0.0)
-                val pmiRatePct = Formatters.parseDouble(inputs.convPmiRatePct).coerceIn(0.0, 5.0)
+                // MI on the financed loan, priced by LTV x effective FICO.
+                val pmiRatePct = pmiAnnualRatePctFor(effectiveScore, 100.0 - effectiveDownPct) ?: 0.0
+                mortgageInsuranceRatePctUsed = if (effectiveDownPct >= 20.0) 0.0 else pmiRatePct
                 monthlyMi = if (effectiveDownPct >= 20.0) 0.0 else (financedLoan * (pmiRatePct / 100.0)) / 12.0
             }
         }
@@ -463,10 +484,13 @@ object MortgageEngine {
             LoanProgramType.DPA_HFA -> Triple(null, 45.0, 45.0)
         }
 
-        val minDownShortfall = homePrice > 0.0 && effectiveDownPct + 0.001 < program.minDownPct
-        val dpaMinDownShortfall = program == LoanProgramType.DPA_HFA && homePrice > 0.0 && effectiveDownPct + 0.001 < 3.0
+        // Minimum down is score-dependent (FHA: 3.5% at 580+, 10% at 500–579,
+        // ineligible below 500) — the flat program minimum no longer applies.
+        val requiredMinDown = requiredMinDownPct(program, effectiveScore)
+        val minDownShortfall = homePrice > 0.0 &&
+            (requiredMinDown == null || effectiveDownPct + 0.001 < requiredMinDown)
 
-        val (status, headline, detail) = evaluateEligibility(
+        val (status, headline, detailRaw) = evaluateEligibility(
             program = program,
             homePrice = homePrice,
             baseLoan = baseLoan,
@@ -476,9 +500,11 @@ object MortgageEngine {
             frontLimit = frontLimit,
             backBenchmark = backBenchmark,
             backMax = backMax,
-            minDownShortfall = minDownShortfall || dpaMinDownShortfall,
-            requiredMinDown = if (program == LoanProgramType.DPA_HFA) 3.0 else program.minDownPct,
+            minDownShortfall = minDownShortfall,
+            requiredMinDown = requiredMinDown ?: 0.0,
             effectiveDownPct = effectiveDownPct,
+            effectiveScore = effectiveScore,
+            sellerConcessions = homeClosing.sellerConcessions,
             usdaAssetWarning = usdaAssetCheckWarning,
             usdaAssetLimit = usdaAssetLimit,
             countyLimitExceeded = countyLimitExceeded,
@@ -488,6 +514,15 @@ object MortgageEngine {
             countyLoanLimit = countyLoanLimit,
             vaResidualCheck = vaResidualCheck
         )
+
+        // FHA: with 10%+ down, annual MIP ends after 11 years (132 months).
+        // Monthly PITI is unchanged — MIP is inside the first 5 years anyway.
+        val isFha = program == LoanProgramType.FHA_30_FIXED || program == LoanProgramType.FHA_5_1_ARM
+        val detail = if (isFha && downPct >= 10.0 && status != EligibilityStatus.OVER_LIMIT) {
+            "$detailRaw FHA annual MIP ends after 11 years (132 months) with 10%+ down."
+        } else {
+            detailRaw
+        }
 
         val fullTermTotalPayoff = activePi * termMonths
         val fullTermTotalInterest = (fullTermTotalPayoff - financedLoan).coerceAtLeast(0.0)
@@ -514,12 +549,14 @@ object MortgageEngine {
             noteRatePct = rawNoteRate,
             effectiveNoteRatePct = effectiveRate,
             upfrontFeeAmount = upfrontFee,
+            upfrontFeeRatePctUsed = upfrontFeeRatePctUsed,
             financedLoanAmount = financedLoan,
             monthlyPrincipalAndInterest = activePi,
             monthlyPropertyTax = homeClosing.monthlyPropertyTax,
             monthlyHomeInsurance = homeClosing.monthlyHomeInsurance,
             monthlyHoa = homeClosing.monthlyHoa,
             monthlyMortgageInsurance = monthlyMi,
+            mortgageInsuranceRatePctUsed = mortgageInsuranceRatePctUsed,
             totalMonthlyPitiMi = activeTotalPitiMi,
             unsubsidizedMonthlyPiti = unsubsidizedTotalPitiMi,
             usdaSubsidyApplied = usdaSubsidyActive,
@@ -557,6 +594,105 @@ object MortgageEngine {
             vaResidualCheck = vaResidualCheck,
             pmiDropOff = pmiDropOff
         )
+    }
+
+    /**
+     * Lender-style effective credit score: the lower of the two borrowers'
+     * scores when both are entered (and a co-borrower is selected), else the
+     * one entered, else the selected tier's representative score. Lenders
+     * price and underwrite on the lower score for a joint application.
+     */
+    fun effectiveCreditScore(inputs: CalculatorInputState): Int {
+        val scores = listOfNotNull(
+            inputs.creditScore.toIntOrNull(),
+            if (inputs.coBorrowerEnabled) inputs.coCreditScore.toIntOrNull() else null
+        )
+        return scores.minOrNull() ?: inputs.selectedFicoTier.representativeScore
+    }
+
+    /**
+     * Minimum down payment (%) a lender requires for this program at this
+     * effective score. Returns null when the score makes the program
+     * ineligible outright (FHA below 500).
+     */
+    fun requiredMinDownPct(program: LoanProgramType, effectiveScore: Int): Double? = when (program) {
+        LoanProgramType.FHA_30_FIXED, LoanProgramType.FHA_5_1_ARM -> when {
+            effectiveScore >= 580 -> 3.5
+            effectiveScore >= 500 -> 10.0
+            else -> null
+        }
+        LoanProgramType.CONV_30_FIXED, LoanProgramType.CONV_15_FIXED -> 3.0
+        LoanProgramType.DPA_HFA -> 3.0
+        else -> 0.0
+    }
+
+    /**
+     * VA funding-fee % from the VA table: by down payment and first vs
+     * subsequent use of the VA benefit (exemption is handled by the caller).
+     */
+    fun vaFundingFeePctFor(downPct: Double, subsequentUse: Boolean): Double = when {
+        downPct < 5.0 -> if (subsequentUse) 3.3 else 2.15
+        downPct < 10.0 -> 1.5
+        else -> 1.25
+    }
+
+    /**
+     * Seller-concession cap (% of home price) a lender allows for this program.
+     * Exceeding it is a warning (BORDERLINE), not a change to the closing math.
+     */
+    fun sellerConcessionCapPct(program: LoanProgramType, downPct: Double): Double = when (program) {
+        LoanProgramType.FHA_30_FIXED, LoanProgramType.FHA_5_1_ARM -> 6.0
+        LoanProgramType.USDA_502_DIRECT, LoanProgramType.USDA_GUARANTEED -> 6.0
+        LoanProgramType.VA_VLB -> 4.0
+        LoanProgramType.DPA_HFA -> 6.0
+        LoanProgramType.CONV_30_FIXED, LoanProgramType.CONV_15_FIXED -> when {
+            downPct < 10.0 -> 3.0
+            downPct < 25.0 -> 6.0
+            else -> 9.0
+        }
+    }
+
+    /**
+     * Down-payment % a lender would credit at this price, including DPA
+     * assistance applied to the down payment. For non-DPA programs this is
+     * just the cash down-payment %.
+     */
+    fun creditedDownPct(program: LoanProgramType, inputs: CalculatorInputState, closing: HomeClosingSummary): Double {
+        if (program != LoanProgramType.DPA_HFA || closing.homePrice <= 0.0) return closing.downPaymentPct
+        val dpaPct = inputs.dpaPercent.coerceIn(2, 5) / 100.0
+        val dpaAmount = closing.homePrice * dpaPct
+        val neededForMinDown = (closing.homePrice * 0.035 - closing.cashDownPayment).coerceAtLeast(0.0)
+        val toDown = minOf(dpaAmount, neededForMinDown)
+        return ((closing.cashDownPayment + toDown) / closing.homePrice) * 100.0
+    }
+
+    /**
+     * Private mortgage insurance annual rate (%) by LTV band and effective
+     * FICO score. Mid-points of published MGIC / Radian / Essent
+     * borrower-paid MI rate cards — an estimate: actual MI quotes vary by
+     * insurer, loan term and loan amount. Returns null when there is no MI
+     * (LTV at/below 80%) or no MI card (score below 620).
+     * Columns are the LTV bands 95.01–97, 90.01–95, 85.01–90, 80.01–85.
+     */
+    fun pmiAnnualRatePctFor(effectiveScore: Int, ltvPct: Double): Double? {
+        if (effectiveScore < 620 || ltvPct <= 80.0) return null
+        val band = when {
+            ltvPct > 95.0 -> 0
+            ltvPct > 90.0 -> 1
+            ltvPct > 85.0 -> 2
+            else -> 3
+        }
+        val row = when (effectiveScore) {
+            in 760..850 -> doubleArrayOf(0.41, 0.30, 0.23, 0.19)
+            in 740..759 -> doubleArrayOf(0.50, 0.38, 0.30, 0.25)
+            in 720..739 -> doubleArrayOf(0.60, 0.48, 0.38, 0.30)
+            in 700..719 -> doubleArrayOf(0.70, 0.55, 0.40, 0.30)
+            in 680..699 -> doubleArrayOf(1.05, 0.80, 0.60, 0.45)
+            in 660..679 -> doubleArrayOf(1.45, 1.15, 0.90, 0.68)
+            in 640..659 -> doubleArrayOf(1.81, 1.44, 1.13, 0.85)
+            else -> doubleArrayOf(2.29, 1.92, 1.57, 1.17) // 620–639
+        }
+        return row[band]
     }
 
     /**
@@ -661,6 +797,8 @@ object MortgageEngine {
         minDownShortfall: Boolean,
         requiredMinDown: Double,
         effectiveDownPct: Double,
+        effectiveScore: Int,
+        sellerConcessions: Double,
         usdaAssetWarning: Boolean,
         usdaAssetLimit: Double,
         countyLimitExceeded: Boolean,
@@ -702,6 +840,24 @@ object MortgageEngine {
             )
         }
 
+        val isFhaProgram = program == LoanProgramType.FHA_30_FIXED || program == LoanProgramType.FHA_5_1_ARM
+        if (isFhaProgram && effectiveScore < 500) {
+            return Triple(
+                EligibilityStatus.OVER_LIMIT,
+                "FHA REQUIRES 500+ CREDIT SCORE",
+                "Effective credit score $effectiveScore is below FHA's 500 minimum (10% down at 500–579, 3.5% at 580+)."
+            )
+        }
+
+        val isConvProgram = program == LoanProgramType.CONV_30_FIXED || program == LoanProgramType.CONV_15_FIXED
+        if (isConvProgram && effectiveScore < 620) {
+            return Triple(
+                EligibilityStatus.OVER_LIMIT,
+                "CONVENTIONAL REQUIRES 620+ CREDIT",
+                "Effective credit score $effectiveScore is below the 620 minimum for conventional loans."
+            )
+        }
+
         val exceedsFront = frontLimit != null && frontDti > frontLimit + 0.01
         val exceedsBackMax = backDti > backMax + 0.01
         if (exceedsFront || exceedsBackMax) {
@@ -710,6 +866,27 @@ object MortgageEngine {
                 if (exceedsBackMax) append("Back-end DTI ${Formatters.percent(backDti, 1)} exceeds ${Formatters.percent(backMax, 0)} max.")
             }.trim()
             return Triple(EligibilityStatus.OVER_LIMIT, "OVER DTI LIMIT", reason)
+        }
+
+        val isUsdaProgram = program == LoanProgramType.USDA_502_DIRECT || program == LoanProgramType.USDA_GUARANTEED
+        if (isUsdaProgram && effectiveScore < 640) {
+            return Triple(
+                EligibilityStatus.BORDERLINE,
+                "USDA MANUAL UNDERWRITE LIKELY",
+                "Effective credit score $effectiveScore is below 640; USDA automated approval typically needs 640+ — below that is a manual underwrite."
+            )
+        }
+
+        // Seller concessions over the program cap: a warning only — the
+        // closing-cost math is unchanged.
+        val concessionCap = sellerConcessionCapPct(program, effectiveDownPct)
+        val concessionsPct = if (homePrice > 0.0) (sellerConcessions / homePrice) * 100.0 else 0.0
+        if (concessionsPct > concessionCap + 0.01) {
+            return Triple(
+                EligibilityStatus.BORDERLINE,
+                "SELLER CONCESSIONS OVER CAP",
+                "Seller concessions ${Formatters.percent(concessionsPct, 1)} exceed the ${program.shortTitle} cap of ${Formatters.percent(concessionCap, 1)} — the excess may need to come from the buyer or be removed."
+            )
         }
 
         if (countyLoanLimitExceeded && (program == LoanProgramType.CONV_30_FIXED || program == LoanProgramType.CONV_15_FIXED)) {
@@ -804,6 +981,10 @@ object MortgageEngine {
             minHomeCheck.backEndDtiPct <= backTargetLimit
         if (!passesAtMin) return 0.0 to 0.0
 
+        // The tested price must also clear the program's minimum down
+        // payment (score-dependent for FHA) — a fixed dollar down payment
+        // is a smaller % as the price rises.
+        val reqMinDown = requiredMinDownPct(program, effectiveCreditScore(inputs))
         var low = 10_000.0
         var high = 3_000_000.0
         repeat(32) {
@@ -819,18 +1000,24 @@ object MortgageEngine {
             val okFront = frontTargetLimit == null || resultAtMid.frontEndDtiPct <= frontTargetLimit
             val okBack = resultAtMid.backEndDtiPct <= backTargetLimit
             val okFhaCap = fhaCap <= 0.0 || closingAtMid.baseLoanAmount <= fhaCap
-            if (okFront && okBack && okFhaCap) {
+            val okMinDown = reqMinDown != null &&
+                creditedDownPct(program, inputs, closingAtMid) + 0.001 >= reqMinDown
+            if (okFront && okBack && okFhaCap && okMinDown) {
                 low = mid
             } else {
                 high = mid
             }
         }
         val maxPrice = floor(low / 500.0) * 500.0
+        val atMaxClosing = calculateHomeClosing(inputs, sale, overrideHomePrice = maxPrice)
+        if (reqMinDown == null || creditedDownPct(program, inputs, atMaxClosing) + 0.001 < reqMinDown) {
+            return 0.0 to 0.0
+        }
         val atMaxResult = calculateLoanProgram(
             program = program,
             inputs = inputs,
             income = income,
-            homeClosing = calculateHomeClosing(inputs, sale, overrideHomePrice = maxPrice),
+            homeClosing = atMaxClosing,
             computeMaxAffordable = false
         )
         return maxPrice to atMaxResult.totalMonthlyPitiMi

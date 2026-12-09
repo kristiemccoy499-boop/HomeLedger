@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.Formatters
+import com.example.engine.MortgageEngine
 import com.example.model.CalculatorInputState
 import com.example.model.DpaType
 import com.example.model.FicoTier
@@ -56,6 +57,7 @@ import com.example.model.LoanProgramType
 import com.example.model.VaRegion
 import com.example.ui.components.AllLoansComparisonMatrix
 import com.example.ui.components.CurrencyTextField
+import com.example.ui.components.DecimalTextField
 import com.example.ui.components.EligibilityStatusBanner
 import com.example.ui.components.KpiTile
 import com.example.ui.components.PercentTextField
@@ -76,6 +78,8 @@ fun Section4LoanEngineCard(
     sanitize: (String, Int) -> String,
     onUpdate: ((CalculatorInputState) -> CalculatorInputState) -> Unit,
     onApplyFicoTier: (FicoTier) -> Unit,
+    onCreditScoreChange: (String) -> Unit,
+    onCoCreditScoreChange: (String) -> Unit,
     onSetHomePriceToMaxAffordable: () -> Unit
 ) {
     val ext = HomeLedgerThemeTokens.extended
@@ -87,8 +91,32 @@ fun Section4LoanEngineCard(
         subtitle = "FICO presets, all-8-loans matrix, PMI drop-off & full underwriting",
         icon = Icons.Default.AccountBalance
     ) {
-        // Credit Score (FICO) Preset Strip
+        // Credit Score (FICO): exact score first, then the tier presets
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val enteredScore = inputs.creditScore.toIntOrNull()
+            // The tier shown is the one the lower (effective) score maps to.
+            val matchedTier = FicoTier.tierForScore(MortgageEngine.effectiveCreditScore(inputs))
+            DecimalTextField(
+                label = if (inputs.coBorrowerEnabled) "Primary Borrower Credit Score (FICO)" else "Your Credit Score (FICO)",
+                value = inputs.creditScore,
+                onValueChange = { v -> onCreditScoreChange(sanitize(v, 0)) },
+                testTag = "credit_score_input",
+                helperText = when {
+                    inputs.creditScore.isBlank() -> "Enter your exact score (300–850) to auto-pick a tier, or tap a range below."
+                    enteredScore == null -> "Enter a whole-number score, e.g. 720."
+                    matchedTier != null -> "Matches the ${matchedTier.label} tier — rates & PMI updated."
+                    else -> "Below 620 — no preset tier. Rates stay editable."
+                }
+            )
+            if (inputs.coBorrowerEnabled) {
+                DecimalTextField(
+                    label = "Co-Borrower Credit Score (FICO)",
+                    value = inputs.coCreditScore,
+                    onValueChange = { v -> onCoCreditScoreChange(sanitize(v, 0)) },
+                    testTag = "co_credit_score_input",
+                    helperText = "The lower of the two scores drives the rate & PMI preset."
+                )
+            }
             Text(
                 text = "Credit Score (FICO) Rate & PMI Preset",
                 style = MaterialTheme.typography.titleSmall,
@@ -594,7 +622,12 @@ private fun ProgramSpecificControls(
         helperText = if (Formatters.parseDouble(inputs.discountPoints) > 0.0) {
             "Note rate after points: ${Formatters.percent(activeLoan.effectiveNoteRatePct, 3)}"
         } else {
-            "Editable market rate • Min down ${Formatters.percent(program.minDownPct, 1)}"
+            val reqMinDown = MortgageEngine.requiredMinDownPct(program, MortgageEngine.effectiveCreditScore(inputs))
+            if (reqMinDown != null) {
+                "Editable market rate • Min down ${Formatters.percent(reqMinDown, 1)}"
+            } else {
+                "Editable market rate • Ineligible at this credit score"
+            }
         }
     )
 
@@ -702,7 +735,7 @@ private fun ProgramSpecificControls(
                 testTag = "usda_county_income_limit",
                 suffixText = "/yr",
                 helperText = when {
-                    limitNum <= 0.0 -> "Use Step 3 Online Lookup or enter county 80% AMI limit"
+                    limitNum <= 0.0 -> "Enter the county 80% AMI limit manually"
                     usdaAdjustedAnnualIncome > limitNum -> "Adjusted income (${Formatters.wholeCurrency(usdaAdjustedAnnualIncome)}) exceeds limit"
                     else -> "PASS: ${Formatters.wholeCurrency(limitNum - usdaAdjustedAnnualIncome)} below county limit"
                 }
@@ -753,7 +786,7 @@ private fun ProgramSpecificControls(
                 testTag = "usda_guaranteed_income_limit",
                 suffixText = "/yr",
                 helperText = when {
-                    limitNum <= 0.0 -> "Use Step 3 Online Lookup or enter county 115% AMI limit"
+                    limitNum <= 0.0 -> "Enter the county 115% AMI limit manually"
                     usdaAdjustedAnnualIncome > limitNum -> "Adjusted income (${Formatters.wholeCurrency(usdaAdjustedAnnualIncome)}) exceeds limit"
                     else -> "PASS: ${Formatters.wholeCurrency(limitNum - usdaAdjustedAnnualIncome)} below county limit"
                 }
@@ -773,16 +806,17 @@ private fun ProgramSpecificControls(
         }
 
         LoanProgramType.CONV_30_FIXED, LoanProgramType.CONV_15_FIXED -> {
-            PercentTextField(
-                label = "Annual PMI Rate (Auto $0 at ≥ 20% Down)",
-                value = inputs.convPmiRatePct,
-                onValueChange = { v -> onUpdate { it.copy(convPmiRatePct = sanitize(v, 2)) } },
-                testTag = "conv_pmi_rate",
-                helperText = if (activeLoan.monthlyMortgageInsurance <= 0.0 && activeLoan.financedLoanAmount > 0.0) {
-                    "PMI waived automatically (≥ 20% down payment)"
+            // PMI is auto-priced by LTV x effective FICO (see
+            // MortgageEngine.pmiAnnualRatePctFor) — no longer an editable field.
+            SummaryMetricRow(
+                label = "Private Mortgage Insurance (PMI)",
+                value = if (activeLoan.monthlyMortgageInsurance > 0.0) {
+                    "PMI: ${Formatters.percent(activeLoan.mortgageInsuranceRatePctUsed, 2)} / ${Formatters.currency(activeLoan.monthlyMortgageInsurance)}/mo"
                 } else {
-                    "Current PMI: ${Formatters.currency(activeLoan.monthlyMortgageInsurance)}/mo"
-                }
+                    "No PMI (≥ 20% down)"
+                },
+                sublabel = "Auto-priced by LTV & FICO (estimate)",
+                emphasize = true
             )
             val confCap = Formatters.parseDouble(inputs.conformingCountyLoanLimit)
             CurrencyTextField(
@@ -791,7 +825,7 @@ private fun ProgramSpecificControls(
                 onValueChange = { v -> onUpdate { it.copy(conformingCountyLoanLimit = sanitize(v, 0)) } },
                 testTag = "conforming_county_loan_limit",
                 helperText = when {
-                    confCap <= 0.0 -> "Use Step 3 Online Lookup or enter county FHFA 1-unit limit"
+                    confCap <= 0.0 -> "2026 baseline $832,750 — enter your county limit"
                     activeLoan.countyLoanLimitExceeded -> "Base loan exceeds conforming cap — Jumbo rules apply"
                     else -> "Within county conforming limit (${Formatters.wholeCurrency(confCap)})"
                 }
@@ -799,27 +833,51 @@ private fun ProgramSpecificControls(
         }
 
         LoanProgramType.VA_VLB -> {
+            // Funding fee comes from the VA table (down payment + first vs
+            // subsequent use) — no longer an editable % field.
+            Text(
+                text = "VA Funding Fee (Auto — First vs Subsequent Use)",
+                style = MaterialTheme.typography.titleSmall
+            )
+            SegmentedOptionRow(
+                options = listOf(false, true),
+                selected = inputs.vaSubsequentUse,
+                labelProvider = { if (!it) "First VA Use" else "Subsequent Use" },
+                onSelect = { subsequent -> onUpdate { it.copy(vaSubsequentUse = subsequent) } },
+                testTagPrefix = "va_use"
+            )
+            SummaryMetricRow(
+                label = "VA Funding Fee (Financed)",
+                value = if (inputs.vaFundingFeeExempt) {
+                    "Exempt — $0"
+                } else {
+                    "${Formatters.percent(activeLoan.upfrontFeeRatePctUsed, 2)} • ${Formatters.currency(activeLoan.upfrontFeeAmount)}"
+                },
+                sublabel = "Financed into the loan • $0 monthly MI",
+                emphasize = true
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PercentTextField(
-                    label = "VA Funding Fee (Financed)",
-                    value = if (inputs.vaFundingFeeExempt) "0" else inputs.vaFundingFeePct,
-                    onValueChange = { v -> onUpdate { it.copy(vaFundingFeePct = sanitize(v, 2), vaFundingFeeExempt = false) } },
-                    testTag = "va_funding_fee_pct",
-                    helperText = "Financed: ${Formatters.currency(activeLoan.upfrontFeeAmount)} • $0 monthly MI",
-                    modifier = Modifier.weight(1f)
-                )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Exempt", style = MaterialTheme.typography.labelMedium)
-                    Switch(
-                        checked = inputs.vaFundingFeeExempt,
-                        onCheckedChange = { exempt -> onUpdate { it.copy(vaFundingFeeExempt = exempt) } },
-                        modifier = Modifier.testTag("va_exempt_switch")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Funding Fee Exempt",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Service-connected disability / surviving spouse",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Switch(
+                    checked = inputs.vaFundingFeeExempt,
+                    onCheckedChange = { exempt -> onUpdate { it.copy(vaFundingFeeExempt = exempt) } },
+                    modifier = Modifier.testTag("va_exempt_switch")
+                )
             }
 
             // VA Regional Residual Income Selector & Check Card
@@ -937,13 +995,13 @@ private fun ProgramSpecificControls(
                 onValueChange = { v -> onUpdate { it.copy(fhaCountyLoanLimit = sanitize(v, 0)) } },
                 testTag = "fha_county_loan_limit",
                 helperText = when {
-                    fhaCap <= 0.0 -> "Use Step 3 Online Lookup or enter county FHA 1-unit loan cap"
+                    fhaCap <= 0.0 -> "2026 floor $541,287, ceiling $1,249,125 — enter your county limit"
                     activeLoan.countyLoanLimitExceeded -> "Base loan exceeds county FHA cap (${Formatters.wholeCurrency(fhaCap)})"
                     else -> "PASS: Within county FHA cap (${Formatters.wholeCurrency(fhaCap)})"
                 }
             )
             Text(
-                text = "Includes 1.75% UFMIP financed (${Formatters.currency(activeLoan.upfrontFeeAmount)}) and annual MIP (0.55% under 5% down, 0.50% at ≥ 5% down).",
+                text = "Includes 1.75% UFMIP financed (${Formatters.currency(activeLoan.upfrontFeeAmount)}) and annual MIP (0.55% under 5% down, 0.50% at ≥ 5% down). MIP ends after 11 years with 10%+ down.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -70,6 +70,8 @@ class CalculatorPreferencesRepository(private val context: Context) {
         val DISCOUNT_POINTS = stringPreferencesKey("discount_points")
         val MONTHLY_HOA_DUES = stringPreferencesKey("monthly_hoa_dues")
 
+        val CREDIT_SCORE = stringPreferencesKey("credit_score")
+        val CO_CREDIT_SCORE = stringPreferencesKey("co_credit_score")
         val SELECTED_FICO_TIER = stringPreferencesKey("selected_fico_tier")
         val SELECTED_LOAN_PROGRAM = stringPreferencesKey("selected_loan_program")
         val USDA_DIRECT_RATE = stringPreferencesKey("usda_direct_rate")
@@ -90,6 +92,7 @@ class CalculatorPreferencesRepository(private val context: Context) {
         val VA_RATE = stringPreferencesKey("va_rate")
         val VA_FUNDING_FEE_PCT = stringPreferencesKey("va_funding_fee_pct")
         val VA_FUNDING_FEE_EXEMPT = booleanPreferencesKey("va_funding_fee_exempt")
+        val VA_SUBSEQUENT_USE = booleanPreferencesKey("va_subsequent_use")
         val VA_REGION = stringPreferencesKey("va_region")
         val DPA_RATE = stringPreferencesKey("dpa_rate")
         val DPA_PERCENT = intPreferencesKey("dpa_percent")
@@ -157,6 +160,8 @@ class CalculatorPreferencesRepository(private val context: Context) {
                 discountPoints = p[Keys.DISCOUNT_POINTS] ?: defaults.discountPoints,
                 monthlyHoaDues = p[Keys.MONTHLY_HOA_DUES] ?: defaults.monthlyHoaDues,
 
+                creditScore = p[Keys.CREDIT_SCORE] ?: defaults.creditScore,
+                coCreditScore = p[Keys.CO_CREDIT_SCORE] ?: defaults.coCreditScore,
                 selectedFicoTier = p[Keys.SELECTED_FICO_TIER]?.let { runCatching { FicoTier.valueOf(it) }.getOrNull() } ?: defaults.selectedFicoTier,
                 selectedLoanProgram = p[Keys.SELECTED_LOAN_PROGRAM]?.let { runCatching { LoanProgramType.valueOf(it) }.getOrNull() } ?: defaults.selectedLoanProgram,
                 usdaDirectRate = p[Keys.USDA_DIRECT_RATE] ?: defaults.usdaDirectRate,
@@ -177,6 +182,7 @@ class CalculatorPreferencesRepository(private val context: Context) {
                 vaRate = p[Keys.VA_RATE] ?: defaults.vaRate,
                 vaFundingFeePct = p[Keys.VA_FUNDING_FEE_PCT] ?: defaults.vaFundingFeePct,
                 vaFundingFeeExempt = p[Keys.VA_FUNDING_FEE_EXEMPT] ?: defaults.vaFundingFeeExempt,
+                vaSubsequentUse = p[Keys.VA_SUBSEQUENT_USE] ?: defaults.vaSubsequentUse,
                 vaRegion = p[Keys.VA_REGION]?.let { runCatching { VaRegion.valueOf(it) }.getOrNull() } ?: defaults.vaRegion,
                 dpaRate = p[Keys.DPA_RATE] ?: defaults.dpaRate,
                 dpaPercent = p[Keys.DPA_PERCENT] ?: defaults.dpaPercent,
@@ -240,6 +246,8 @@ class CalculatorPreferencesRepository(private val context: Context) {
             p[Keys.DISCOUNT_POINTS] = state.discountPoints
             p[Keys.MONTHLY_HOA_DUES] = state.monthlyHoaDues
 
+            p[Keys.CREDIT_SCORE] = state.creditScore
+            p[Keys.CO_CREDIT_SCORE] = state.coCreditScore
             p[Keys.SELECTED_FICO_TIER] = state.selectedFicoTier.name
             p[Keys.SELECTED_LOAN_PROGRAM] = state.selectedLoanProgram.name
             p[Keys.USDA_DIRECT_RATE] = state.usdaDirectRate
@@ -260,6 +268,7 @@ class CalculatorPreferencesRepository(private val context: Context) {
             p[Keys.VA_RATE] = state.vaRate
             p[Keys.VA_FUNDING_FEE_PCT] = state.vaFundingFeePct
             p[Keys.VA_FUNDING_FEE_EXEMPT] = state.vaFundingFeeExempt
+            p[Keys.VA_SUBSEQUENT_USE] = state.vaSubsequentUse
             p[Keys.VA_REGION] = state.vaRegion.name
             p[Keys.DPA_RATE] = state.dpaRate
             p[Keys.DPA_PERCENT] = state.dpaPercent

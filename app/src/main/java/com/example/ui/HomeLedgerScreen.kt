@@ -82,7 +82,6 @@ private val SectionTabs = listOf(
 fun HomeLedgerScreen(viewModel: HomeLedgerViewModel) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val savedScenarios by viewModel.savedScenarios.collectAsStateWithLifecycle()
-    val onlineLookupState by viewModel.onlineLookupState.collectAsStateWithLifecycle()
     val feedback by viewModel.feedbackMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -190,19 +189,14 @@ fun HomeLedgerScreen(viewModel: HomeLedgerViewModel) {
                     )
                 }
 
-                // Section 3: Target Home, State Tax Picker, Online County Lookup, Homestead, Closing & Points
+                // Section 3: Target Home, State Tax Picker, Homestead, Closing & Points
                 item(key = "section_3") {
                     Section3TargetHomeCard(
                         inputs = snapshot.inputs,
                         summary = snapshot.homeClosing,
-                        onlineLookupState = onlineLookupState,
                         sanitize = viewModel::sanitizeDecimal,
                         onUpdate = viewModel::updateInputs,
                         onSelectStateTaxRate = viewModel::selectStateTaxRate,
-                        onRunOnlineLookup = viewModel::lookupLocalMarketOnline,
-                        onApplyAllLookup = viewModel::applyAllLookupData,
-                        onApplyLocalOnlyLookup = viewModel::applyLookupLocalTaxesAndLimits,
-                        onApplyRatesOnlyLookup = viewModel::applyLookupMarketRates,
                         onAutoEstimateClosing = viewModel::autoEstimateItemizedClosingCosts,
                         onApplyParsedListingText = viewModel::applyParsedListingText
                     )
@@ -220,6 +214,8 @@ fun HomeLedgerScreen(viewModel: HomeLedgerViewModel) {
                             sanitize = viewModel::sanitizeDecimal,
                             onUpdate = viewModel::updateInputs,
                             onApplyFicoTier = viewModel::applyFicoTier,
+                            onCreditScoreChange = viewModel::updateCreditScore,
+                            onCoCreditScoreChange = viewModel::updateCoCreditScore,
                             onSetHomePriceToMaxAffordable = viewModel::applyMaxAffordableHomePrice
                         )
                     }

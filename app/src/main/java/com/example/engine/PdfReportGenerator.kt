@@ -11,6 +11,7 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.data.SavedScenarioEntity
 import com.example.model.CalculatorSnapshot
+import com.example.model.FicoTier
 import com.example.model.LoanProgramType
 import java.io.File
 import java.io.FileOutputStream
@@ -158,6 +159,15 @@ object PdfReportGenerator {
                 startY = y + 12f,
                 title = "3. ACTIVE LOAN — ${activeLoan.program.title.uppercase(Locale.US)} (${activeLoan.termYears}-YR)",
                 rows = listOf(
+                    "Credit Score (FICO)" to run {
+                        // Tier label follows the effective (lower) score, not the
+                        // stored preset — they can differ below 620 or with a
+                        // lower co-borrower score.
+                        val effective = MortgageEngine.effectiveCreditScore(snapshot.inputs)
+                        val tierLabel = FicoTier.tierForScore(effective)?.label ?: "below 620 — no preset"
+                        val primary = if (snapshot.inputs.creditScore.isNotBlank()) "${snapshot.inputs.creditScore} ($tierLabel)" else tierLabel
+                        if (snapshot.inputs.coBorrowerEnabled && snapshot.inputs.coCreditScore.isNotBlank()) "$primary • Co-borrower: ${snapshot.inputs.coCreditScore}" else primary
+                    },
                     "Eligibility Status" to "${activeLoan.eligibilityStatus.label} (${Formatters.percent(activeLoan.backEndDtiPct, 1)} Back DTI)",
                     "Principal & Interest (P&I)" to "${Formatters.currency(activeLoan.monthlyPrincipalAndInterest)}/mo",
                     "Taxes + Insurance + HOA + MI" to "${Formatters.currency(activeLoan.monthlyPropertyTax + activeLoan.monthlyHomeInsurance + activeLoan.monthlyHoa + activeLoan.monthlyMortgageInsurance)}/mo",

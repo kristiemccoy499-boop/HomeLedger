@@ -11,22 +11,40 @@ enum class BuyerStatus(val label: String) {
     SELLING_CURRENT("Selling Current Home")
 }
 
+// Rate presets, Dec 2026. Anchored to Freddie Mac's Dec 3, 2026 survey
+// (30-yr 7.21%, 15-yr 6.50% for excellent credit, 20% down), with the
+// usual lender spreads by credit tier for the other programs. Rates move —
+// every rate field in the app stays user-editable, so update these defaults
+// when the market moves rather than treating them as permanent.
 enum class FicoTier(
     val label: String,
-    val convPmi: String,
     val conv30: String,
     val conv15: String,
     val fha30: String,
     val fhaArm: String,
     val usdaGuar: String,
     val vaRate: String,
-    val dpaRate: String
+    val dpaRate: String,
+    /** Exact score shown when this tier is picked by tapping a range. */
+    val representativeScore: Int
 ) {
-    TIER_620("620–659", "1.15", "7.125", "6.45", "6.50", "6.00", "6.50", "6.375", "6.875"),
-    TIER_660("660–699", "0.85", "6.875", "6.20", "6.375", "5.875", "6.375", "6.25", "6.625"),
-    TIER_700("700–739", "0.65", "6.625", "5.95", "6.25", "5.75", "6.25", "6.125", "6.50"),
-    TIER_740("740–779", "0.45", "6.375", "5.75", "6.125", "5.625", "6.125", "6.00", "6.375"),
-    TIER_780("780+", "0.35", "6.25", "5.625", "6.00", "5.50", "6.00", "5.875", "6.25")
+    TIER_620("620–659", "8.46", "7.75", "8.125", "7.625", "8.125", "8.00", "8.50", 640),
+    TIER_660("660–699", "7.96", "7.25", "7.625", "7.125", "7.625", "7.50", "8.00", 680),
+    TIER_700("700–739", "7.71", "7.00", "7.375", "6.875", "7.375", "7.25", "7.75", 720),
+    TIER_740("740–779", "7.46", "6.75", "7.125", "6.625", "7.125", "7.00", "7.50", 760),
+    TIER_780("780+", "7.21", "6.50", "6.875", "6.375", "6.875", "6.90", "7.25", 800);
+
+    companion object {
+        /** Tier for an exact score, or null below 620 where there is no preset. */
+        fun tierForScore(score: Int): FicoTier? = when (score) {
+            in 620..659 -> TIER_620
+            in 660..699 -> TIER_660
+            in 700..739 -> TIER_700
+            in 740..779 -> TIER_740
+            in 780..850 -> TIER_780
+            else -> null
+        }
+    }
 }
 
 enum class VaRegion(val label: String) {
@@ -121,9 +139,14 @@ data class CalculatorInputState(
     val monthlyHoaDues: String = "",
 
     // Section 4: Multi-Loan Comparison Engine settings
-    val selectedFicoTier: FicoTier = FicoTier.TIER_700,
+    val creditScore: String = "",
+    val coCreditScore: String = "",
+    // Default tier matches the rate defaults below (excellent credit, Dec 2026).
+    val selectedFicoTier: FicoTier = FicoTier.TIER_780,
     val selectedLoanProgram: LoanProgramType = LoanProgramType.USDA_502_DIRECT,
-    val usdaDirectRate: String = "5.125",
+    // Dec 2026 defaults (USDA Direct Dec 1, 2026: 5.875%). Rates move — these
+    // fields stay user-editable; see FicoTier for the Dec 2026 anchor.
+    val usdaDirectRate: String = "5.875",
     val usdaDirectTermYears: Int = 33,
     val usdaDirectSubsidyEnabled: Boolean = true,
     val usdaDirectElderlyHousehold: Boolean = false,
@@ -132,17 +155,23 @@ data class CalculatorInputState(
     val usdaRuralEligibilityNote: String = "",
     val fhaCountyLoanLimit: String = "",
     val conformingCountyLoanLimit: String = "",
-    val usdaGuaranteedRate: String = "6.25",
-    val fha30Rate: String = "6.25",
-    val fhaArmRate: String = "5.75",
-    val conv30Rate: String = "6.625",
-    val conv15Rate: String = "5.95",
+    val usdaGuaranteedRate: String = "6.875",
+    val fha30Rate: String = "6.875",
+    val fhaArmRate: String = "6.375",
+    val conv30Rate: String = "7.21",
+    val conv15Rate: String = "6.50",
+    // Legacy, kept only so saved preferences still load. The engine no longer
+    // uses this: PMI is auto-priced by LTV x FICO (MortgageEngine.pmiAnnualRatePctFor).
     val convPmiRatePct: String = "0.65",
-    val vaRate: String = "6.125",
+    val vaRate: String = "6.90",
+    // Legacy, kept only so saved preferences still load. The engine no longer
+    // uses this: the VA funding fee is computed from the VA table (down
+    // payment + first/subsequent use) in MortgageEngine.vaFundingFeePctFor.
     val vaFundingFeePct: String = "2.15",
     val vaFundingFeeExempt: Boolean = false,
+    val vaSubsequentUse: Boolean = false,
     val vaRegion: VaRegion = VaRegion.SOUTH,
-    val dpaRate: String = "6.50",
+    val dpaRate: String = "7.25",
     val dpaPercent: Int = 4,
     val dpaType: DpaType = DpaType.GRANT,
 

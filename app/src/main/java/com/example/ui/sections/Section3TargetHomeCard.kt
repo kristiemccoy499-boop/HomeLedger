@@ -45,15 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.ai.MarketLookupResult
-import com.example.ai.OnlineLookupUiState
 import com.example.engine.Formatters
 import com.example.engine.StateTaxRates
 import com.example.model.CalculatorInputState
 import com.example.model.HomeClosingSummary
 import com.example.ui.components.CurrencyTextField
 import com.example.ui.components.DecimalTextField
-import com.example.ui.components.OnlineMarketLookupCard
 import com.example.ui.components.PercentTextField
 import com.example.ui.components.SectionCard
 import com.example.ui.components.SegmentedOptionRow
@@ -66,14 +63,9 @@ import com.example.ui.theme.MonoFontFamily
 fun Section3TargetHomeCard(
     inputs: CalculatorInputState,
     summary: HomeClosingSummary,
-    onlineLookupState: OnlineLookupUiState,
     sanitize: (String, Int) -> String,
     onUpdate: ((CalculatorInputState) -> CalculatorInputState) -> Unit,
     onSelectStateTaxRate: (String) -> Unit,
-    onRunOnlineLookup: () -> Unit,
-    onApplyAllLookup: (MarketLookupResult) -> Unit,
-    onApplyLocalOnlyLookup: (MarketLookupResult) -> Unit,
-    onApplyRatesOnlyLookup: (MarketLookupResult) -> Unit,
     onAutoEstimateClosing: () -> Unit,
     onApplyParsedListingText: () -> Unit
 ) {
@@ -262,18 +254,17 @@ fun Section3TargetHomeCard(
             }
         }
 
-        // Optional Online County, Loan Limits & Live Market Rate Lookup
-        OnlineMarketLookupCard(
-            cityOrCounty = inputs.targetCityOrCounty,
-            stateCode = inputs.selectedStateCode,
-            householdSize = inputs.householdSize,
-            ficoTier = inputs.selectedFicoTier,
-            lookupState = onlineLookupState,
-            onCityOrCountyChange = { txt -> onUpdate { it.copy(targetCityOrCounty = txt) } },
-            onRunLookup = onRunOnlineLookup,
-            onApplyAll = onApplyAllLookup,
-            onApplyLocalOnly = onApplyLocalOnlyLookup,
-            onApplyRatesOnly = onApplyRatesOnlyLookup
+        // Target city / county, for the PDF report label.
+        OutlinedTextField(
+            value = inputs.targetCityOrCounty,
+            onValueChange = { txt -> onUpdate { it.copy(targetCityOrCounty = txt) } },
+            label = { Text("Target City or County (Optional)") },
+            placeholder = { Text("e.g. Travis County, Boise, Wake County") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("target_city_county_input")
         )
 
         Row(

@@ -3,12 +3,8 @@ package com.example.viewmodel
 import android.app.Application
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.ai.MarketLookupResult
-import com.example.ai.OnlineLookupUiState
-import com.example.ai.OnlineMarketLookupService
 import com.example.data.CalculatorPreferencesRepository
 import com.example.data.HomeLedgerDatabase
 import com.example.data.SavedScenarioEntity
@@ -22,9 +18,7 @@ import com.example.model.CalculatorInputState
 import com.example.model.CalculatorSnapshot
 import com.example.model.FicoTier
 import com.example.model.LoanProgramType
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,16 +45,10 @@ class HomeLedgerViewModel(application: Application) : AndroidViewModel(applicati
             initialValue = emptyList()
         )
 
-    private val marketLookupService = OnlineMarketLookupService()
-
-    private val _onlineLookupState = MutableStateFlow<OnlineLookupUiState>(OnlineLookupUiState.Idle)
-    val onlineLookupState: StateFlow<OnlineLookupUiState> = _onlineLookupState.asStateFlow()
-
     private val _feedbackMessage = MutableStateFlow<String?>(null)
     val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
 
     private var persistJob: Job? = null
-    private var lookupJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -107,142 +95,6 @@ class HomeLedgerViewModel(application: Application) : AndroidViewModel(applicati
         postMessage("${entry.name} (${entry.code}): tax rate set to ${Formatters.percent(entry.effectiveRatePct, 2)}")
     }
 
-    fun lookupLocalMarketOnline() {
-        val current = _snapshot.value.inputs
-        val stateEntry = StateTaxRates.entryForState(current.selectedStateCode)
-        val stateCode = stateEntry?.code ?: current.selectedStateCode.ifBlank { "TX" }
-        val stateName = stateEntry?.name ?: stateCode
-
-        lookupJob?.cancel()
-        lookupJob = viewModelScope.launch {
-            _onlineLookupState.value = OnlineLookupUiState.Loading
-            try {
-                val result = marketLookupService.lookupLocalMarket(
-                    cityOrCounty = current.targetCityOrCounty,
-                    stateCode = stateCode,
-                    stateName = stateName,
-                    householdSize = current.householdSize,
-                    ficoTier = current.selectedFicoTier
-                )
-                _onlineLookupState.value = OnlineLookupUiState.Success(result)
-            } catch (e: TimeoutCancellationException) {
-                Log.e("HomeLedgerViewModel", "Online market lookup timed out", e)
-                _onlineLookupState.value = OnlineLookupUiState.Error(
-                    "Lookup timed out. Check your connection and try again."
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("HomeLedgerViewModel", "Online market lookup failed", e)
-                _onlineLookupState.value = OnlineLookupUiState.Error(
-                    e.localizedMessage ?: "Unable to fetch county & market data right now."
-                )
-            }
-        }
-    }
-
-    fun applyLookupLocalTaxesAndLimits(result: MarketLookupResult) {
-        val matchedState = StateTaxRates.entryForState(result.resolvedStateCode)?.code
-        updateInputs { state ->
-            state.copy(
-                selectedStateCode = matchedState ?: state.selectedStateCode,
-                annualPropertyTaxRatePct = Formatters.cleanInputNumber(result.effectivePropertyTaxRatePct, 2),
-                annualHomeInsuranceRatePct = Formatters.cleanInputNumber(result.typicalHomeInsuranceRatePct, 2),
-                homesteadExemptionAmount = if (result.homesteadExemptionDollars > 0.0) {
-                    Formatters.cleanInputNumber(result.homesteadExemptionDollars, 0)
-                } else {
-                    ""
-                },
-                usdaCountyIncomeLimit = if (result.usdaDirectIncomeLimit80Ami > 0.0) {
-                    Formatters.cleanInputNumber(result.usdaDirectIncomeLimit80Ami, 0)
-                } else {
-                    state.usdaCountyIncomeLimit
-                },
-                usdaGuaranteedIncomeLimit = if (result.usdaGuaranteedIncomeLimit115Ami > 0.0) {
-                    Formatters.cleanInputNumber(result.usdaGuaranteedIncomeLimit115Ami, 0)
-                } else {
-                    state.usdaGuaranteedIncomeLimit
-                },
-                usdaRuralEligibilityNote = result.usdaRuralEligibilityNote,
-                fhaCountyLoanLimit = if (result.fhaCountyLoanLimit > 0.0) {
-                    Formatters.cleanInputNumber(result.fhaCountyLoanLimit, 0)
-                } else {
-                    state.fhaCountyLoanLimit
-                },
-                conformingCountyLoanLimit = if (result.conformingCountyLoanLimit > 0.0) {
-                    Formatters.cleanInputNumber(result.conformingCountyLoanLimit, 0)
-                } else {
-                    state.conformingCountyLoanLimit
-                }
-            )
-        }
-        postMessage("Applied ${result.resolvedLocationLabel} tax rate, insurance, homestead & county loan limits.")
-    }
-
-    fun applyLookupMarketRates(result: MarketLookupResult) {
-        val rates = result.marketRates
-        updateInputs { state ->
-            state.copy(
-                usdaDirectRate = Formatters.cleanInputNumber(rates.usdaDirectRatePct, 3),
-                usdaGuaranteedRate = Formatters.cleanInputNumber(rates.usdaGuaranteedRatePct, 3),
-                fha30Rate = Formatters.cleanInputNumber(rates.fha30RatePct, 3),
-                fhaArmRate = Formatters.cleanInputNumber(rates.fhaArmRatePct, 3),
-                conv30Rate = Formatters.cleanInputNumber(rates.conv30RatePct, 3),
-                conv15Rate = Formatters.cleanInputNumber(rates.conv15RatePct, 3),
-                vaRate = Formatters.cleanInputNumber(rates.vaRatePct, 3),
-                dpaRate = Formatters.cleanInputNumber(rates.dpaRatePct, 3)
-            )
-        }
-        postMessage("Updated all 8 loan program interest rates with live market estimates.")
-    }
-
-    fun applyAllLookupData(result: MarketLookupResult) {
-        val matchedState = StateTaxRates.entryForState(result.resolvedStateCode)?.code
-        val rates = result.marketRates
-        updateInputs { state ->
-            state.copy(
-                selectedStateCode = matchedState ?: state.selectedStateCode,
-                annualPropertyTaxRatePct = Formatters.cleanInputNumber(result.effectivePropertyTaxRatePct, 2),
-                annualHomeInsuranceRatePct = Formatters.cleanInputNumber(result.typicalHomeInsuranceRatePct, 2),
-                homesteadExemptionAmount = if (result.homesteadExemptionDollars > 0.0) {
-                    Formatters.cleanInputNumber(result.homesteadExemptionDollars, 0)
-                } else {
-                    ""
-                },
-                usdaCountyIncomeLimit = if (result.usdaDirectIncomeLimit80Ami > 0.0) {
-                    Formatters.cleanInputNumber(result.usdaDirectIncomeLimit80Ami, 0)
-                } else {
-                    state.usdaCountyIncomeLimit
-                },
-                usdaGuaranteedIncomeLimit = if (result.usdaGuaranteedIncomeLimit115Ami > 0.0) {
-                    Formatters.cleanInputNumber(result.usdaGuaranteedIncomeLimit115Ami, 0)
-                } else {
-                    state.usdaGuaranteedIncomeLimit
-                },
-                usdaRuralEligibilityNote = result.usdaRuralEligibilityNote,
-                fhaCountyLoanLimit = if (result.fhaCountyLoanLimit > 0.0) {
-                    Formatters.cleanInputNumber(result.fhaCountyLoanLimit, 0)
-                } else {
-                    state.fhaCountyLoanLimit
-                },
-                conformingCountyLoanLimit = if (result.conformingCountyLoanLimit > 0.0) {
-                    Formatters.cleanInputNumber(result.conformingCountyLoanLimit, 0)
-                } else {
-                    state.conformingCountyLoanLimit
-                },
-                usdaDirectRate = Formatters.cleanInputNumber(rates.usdaDirectRatePct, 3),
-                usdaGuaranteedRate = Formatters.cleanInputNumber(rates.usdaGuaranteedRatePct, 3),
-                fha30Rate = Formatters.cleanInputNumber(rates.fha30RatePct, 3),
-                fhaArmRate = Formatters.cleanInputNumber(rates.fhaArmRatePct, 3),
-                conv30Rate = Formatters.cleanInputNumber(rates.conv30RatePct, 3),
-                conv15Rate = Formatters.cleanInputNumber(rates.conv15RatePct, 3),
-                vaRate = Formatters.cleanInputNumber(rates.vaRatePct, 3),
-                dpaRate = Formatters.cleanInputNumber(rates.dpaRatePct, 3)
-            )
-        }
-        postMessage("Applied ${result.resolvedLocationLabel} local taxes, county limits & live market rates.")
-    }
-
     fun autoEstimateItemizedClosingCosts() {
         val snap = _snapshot.value
         val homePrice = snap.homeClosing.homePrice
@@ -269,21 +121,66 @@ class HomeLedgerViewModel(application: Application) : AndroidViewModel(applicati
         postMessage("Pre-filled estimated Loan Estimate closing fees (all editable).")
     }
 
-    fun applyFicoTier(tier: FicoTier) {
-        updateInputs { state ->
-            state.copy(
-                selectedFicoTier = tier,
-                convPmiRatePct = tier.convPmi,
-                conv30Rate = tier.conv30,
-                conv15Rate = tier.conv15,
-                fha30Rate = tier.fha30,
-                fhaArmRate = tier.fhaArm,
-                usdaGuaranteedRate = tier.usdaGuar,
-                vaRate = tier.vaRate,
-                dpaRate = tier.dpaRate
-            )
+    // Digits only, max 3 characters, clamped to the 300-850 FICO range.
+    private fun cleanScore(raw: String): String {
+        val clean = raw.filter { it.isDigit() }.take(3)
+        val score = clean.toIntOrNull() ?: return ""
+        return score.coerceIn(300, 850).toString()
+    }
+
+    // Re-derive the rate tier from the effective score (the lower of the
+    // two borrowers' scores when both are entered) and apply that tier's
+    // rates. Below 620 there is no preset, so the rates stay as they are.
+    // PMI is no longer set here — the engine prices it by LTV x FICO.
+    private fun applyEffectiveTier(state: CalculatorInputState): CalculatorInputState {
+        val tier = FicoTier.tierForScore(MortgageEngine.effectiveCreditScore(state)) ?: return state
+        return state.copy(
+            selectedFicoTier = tier,
+            conv30Rate = tier.conv30,
+            conv15Rate = tier.conv15,
+            fha30Rate = tier.fha30,
+            fhaArmRate = tier.fhaArm,
+            usdaGuaranteedRate = tier.usdaGuar,
+            vaRate = tier.vaRate,
+            dpaRate = tier.dpaRate
+        )
+    }
+
+    fun updateCreditScore(raw: String) {
+        val clean = cleanScore(raw)
+        updateInputs { state -> applyEffectiveTier(state.copy(creditScore = clean)) }
+        // Only announce once a full 3-digit score is entered, so typing
+        // "7", "72", "720" does not spam a message for the partial scores.
+        if (clean.length == 3) {
+            val effective = MortgageEngine.effectiveCreditScore(_snapshot.value.inputs)
+            val tier = FicoTier.tierForScore(effective)
+            if (tier != null) {
+                postMessage("Credit score $effective: ${tier.label} preset applied (market rate spreads).")
+            } else {
+                postMessage("Credit score $effective is below 620: no preset tier, rates stay editable.")
+            }
         }
-        postMessage("Applied ${tier.label} FICO preset (PMI ${tier.convPmi}% & market rate spreads).")
+    }
+
+    fun updateCoCreditScore(raw: String) {
+        // No announcement: changing the co-borrower score re-derives the
+        // tier from the lower (effective) score, silently.
+        val clean = cleanScore(raw)
+        updateInputs { state -> applyEffectiveTier(state.copy(coCreditScore = clean)) }
+    }
+
+    fun applyFicoTier(tier: FicoTier) {
+        // Route through the effective-score logic so a lower co-borrower
+        // score still drives pricing, even when a tier chip is tapped.
+        updateInputs { state ->
+            applyEffectiveTier(state.copy(creditScore = tier.representativeScore.toString()))
+        }
+        val appliedTier = FicoTier.tierForScore(MortgageEngine.effectiveCreditScore(_snapshot.value.inputs))
+        if (appliedTier != null && appliedTier != tier) {
+            postMessage("Applied ${tier.label} preset, but the lower co-borrower score drives pricing: ${appliedTier.label} rates applied.")
+        } else {
+            postMessage("Applied ${tier.label} FICO preset (market rate spreads).")
+        }
     }
 
     fun applyParsedListingText() {
@@ -431,7 +328,6 @@ class HomeLedgerViewModel(application: Application) : AndroidViewModel(applicati
     fun resetAllInputs() {
         val fresh = CalculatorInputState()
         _snapshot.value = MortgageEngine.calculateAll(fresh)
-        _onlineLookupState.value = OnlineLookupUiState.Idle
         viewModelScope.launch {
             prefsRepo.clearAll()
         }

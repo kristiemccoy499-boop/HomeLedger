@@ -2,5 +2,5 @@
   "name": "HomeLedger",
   "description": "Offline mortgage, homebuying, multi-loan underwriting, and household budget calculator.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

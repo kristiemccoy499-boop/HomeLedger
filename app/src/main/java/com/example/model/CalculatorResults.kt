@@ -87,12 +87,16 @@ data class LoanComparisonResult(
     val noteRatePct: Double,
     val effectiveNoteRatePct: Double,
     val upfrontFeeAmount: Double,
+    /** Annual upfront-fee rate actually used (VA table %, FHA 1.75, USDA Guar. 1.0, else 0). */
+    val upfrontFeeRatePctUsed: Double = 0.0,
     val financedLoanAmount: Double,
     val monthlyPrincipalAndInterest: Double,
     val monthlyPropertyTax: Double,
     val monthlyHomeInsurance: Double,
     val monthlyHoa: Double,
     val monthlyMortgageInsurance: Double,
+    /** Annual MI/MIP rate actually used (PMI by LTV x FICO, FHA MIP, USDA Guar. 0.35, else 0). */
+    val mortgageInsuranceRatePctUsed: Double = 0.0,
     val totalMonthlyPitiMi: Double,
     val unsubsidizedMonthlyPiti: Double,
     val usdaSubsidyApplied: Boolean = false,
